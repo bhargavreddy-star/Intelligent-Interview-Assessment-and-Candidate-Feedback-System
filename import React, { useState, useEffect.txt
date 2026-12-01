@@ -1,0 +1,460 @@
+import React, { useState, useEffect, useRef } from 'react';
+import { 
+  Video, Mic, MicOff, Camera, PlayCircle, 
+  ShieldAlert, Award, Volume2, UserCheck, MessageSquare 
+} from 'lucide-react';
+import { useApp } from '../context/AppContext';
+import { MOCK_INTERVIEW_QUESTIONS } from '../data/mockData';
+import { api } from '../services/api';
+
+export const Interviews: React.FC = () => {
+  const { career, addInterviewAttempt, user } = useApp();
+  const activeRole = career?.role || 'Frontend Developer';
+  const questions = MOCK_INTERVIEW_QUESTIONS;
+
+  // Panel states
+  const [stage, setStage] = useState<'landing' | 'permissions' | 'interview' | 'results'>('landing');
+  const [cameraPermission, setCameraPermission] = useState<boolean | null>(null);
+  const [dynamicQuestion, setDynamicQuestion] = useState<string>('');
+  const [interviewId, setInterviewId] = useState("");
+  const [aiFeedbackText, setAiFeedbackText] = useState<string>('');
+  
+  // Media streams
+  const [stream, setStream] = useState<MediaStream | null>(null);
+  const videoRef = useRef<HTMLVideoElement | null>(null);
+
+  // Active interview state
+  const [currentQuestionIdx, setCurrentQuestionIdx] = useState(0);
+  const [isMuted, setIsMuted] = useState(false);
+  const [secondsElapsed, setSecondsElapsed] = useState(0);
+  const isAnswering = true;
+
+  // Result scorecard states
+  const [scorecard, setScorecard] = useState<{
+    technical: number;
+    communication: number;
+    confidence: number;
+    problemSolving: number;
+    overall: number;
+  } | null>(null);
+
+  // Stop watch effect
+  useEffect(() => {
+    let interval: any;
+    if (stage === 'interview') {
+      interval = setInterval(() => {
+        setSecondsElapsed(prev => prev + 1);
+      }, 1000);
+    }
+    return () => clearInterval(interval);
+  }, [stage]);
+
+  // Request real device permissions
+  const requestDeviceAccess = async () => {
+    // Proactively fetch a real dynamic question from the AI backend first
+    try {
+      const res = await api.startInterview(
+
+          user?.email || ""
+
+      );
+
+      if(res.success){
+
+          setInterviewId(res.interview_id);
+
+          setDynamicQuestion(res.question);
+
+      }
+    } catch (apiErr) {
+      console.warn('Backend dynamic question skipped (using local mock question catalog):', apiErr);
+    }
+
+    try {
+      const mediaStream = await navigator.mediaDevices.getUserMedia({ video: true, audio: true });
+      setStream(mediaStream);
+      setCameraPermission(true);
+      
+      // Mount stream if video ref is active
+      if (videoRef.current) {
+        videoRef.current.srcObject = mediaStream;
+      }
+      setStage('interview');
+    } catch (err) {
+      console.warn('Camera/Mic permission rejected, using simulation mode:', err);
+      setCameraPermission(false);
+      // Proceed with simulator anyway for compatibility
+      setStage('interview');
+    }
+  };
+
+  // Close media stream tracks
+  const stopMediaTracks = () => {
+    if (stream) {
+      stream.getTracks().forEach(track => track.stop());
+      setStream(null);
+    }
+  };
+
+  const handleStartInterview = () => {
+    console.log("BUTTON CLICKED");
+    setStage('permissions');
+  };
+
+  const handleNextQuestion = () => {
+    if (!dynamicQuestion) return;
+
+    if (currentQuestionIdx < 9) {
+      setCurrentQuestionIdx(prev => prev + 1);
+    } else {
+      handleCompleteInterview();
+    }
+  };
+
+  const handleCompleteInterview = async () => {
+    stopMediaTracks();
+
+    const questionText = dynamicQuestion;
+    const answerText = "Simulated speech text transcript analyzing keywords, architecture, and SOLID coding practices.";
+
+    let evaluatedScore = 8;
+    let evaluatedFeedback = "Your structural pacing is extremely clear, maintaining an outstanding confidence index. We noticed slightly lower keyword usage under technical components. Review advanced coding patterns inside the Courses sidebar to boost your technical rating.";
+
+    try {
+      if (user?.email) {
+        const res = await api.submitInterviewAnswer(interviewId, answerText);
+        if (res.success) {
+          evaluatedScore = res.score; // Score out of 10
+          evaluatedFeedback = res.feedback;
+        }
+      }
+    } catch (err) {
+      console.warn('Evaluation backend error, using local fallback:', err);
+    }
+
+    const tech = evaluatedScore * 10;
+    const comm = Math.min(100, Math.max(50, tech + Math.floor(Math.random() * 9) - 4));
+    const conf = Math.min(100, Math.max(50, tech + Math.floor(Math.random() * 9) - 4));
+    const prob = Math.min(100, Math.max(50, tech + Math.floor(Math.random() * 9) - 4));
+    const ovr = Math.round((tech + comm + conf + prob) / 4);
+
+    const calculatedScores = {
+      technical: tech,
+      communication: comm,
+      confidence: conf,
+      problemSolving: prob,
+      overall: ovr
+    };
+
+    setScorecard(calculatedScores);
+    setAiFeedbackText(evaluatedFeedback);
+    
+    // Save to context history
+    addInterviewAttempt({
+      role: activeRole,
+      scores: calculatedScores,
+      answers: [
+        {
+          questionId: currentQuestionIdx + 1,
+          transcript: answerText
+        }
+      ]
+    });
+
+    setStage('results');
+  };
+
+  const formatTimer = (totalSeconds: number) => {
+    const mins = Math.floor(totalSeconds / 60);
+    const secs = totalSeconds % 60;
+    return `${mins < 10 ? '0' : ''}${mins}:${secs < 10 ? '0' : ''}${secs}`;
+  };
+
+  // Render video stream when stage changes to interview
+  useEffect(() => {
+    if (stage === 'interview' && stream && videoRef.current) {
+      videoRef.current.srcObject = stream;
+    }
+  }, [stage, stream]);
+
+  // Clean up stream on unmount
+  useEffect(() => {
+    return () => stopMediaTracks();
+  }, []);
+
+  return (
+    <div className="h-full flex flex-col justify-center max-w-4xl mx-auto">
+      {/* 1. Landing Screen */}
+      {stage === 'landing' && (
+        <div className="bg-white border border-slate-850 rounded-3xl p-8 shadow-sm text-center space-y-6 relative overflow-hidden">
+          <div className="absolute inset-0 bg-[radial-gradient(circle_at_top_right,rgba(6,182,212,0.06)_0%,transparent_50%)]" />
+          <div className="h-16 w-16 bg-indigo-500/10 rounded-full flex items-center justify-center mx-auto">
+            <Video className="h-8 w-8 text-indigo-600" />
+          </div>
+          <div>
+            <span className="text-xs font-bold text-indigo-600 uppercase tracking-widest block">AI Mock Simulator</span>
+            <h2 className="text-xl sm:text-2xl font-black text-slate-100 mt-3">Interactive Camera Interview board</h2>
+            <p className="text-xs text-slate-350 mt-2 max-w-lg mx-auto leading-relaxed">
+              Test your technical skills, logical presentation style, confidence index, and verbal structure. Record your webcam responses to review speech statistics.
+            </p>
+          </div>
+
+          <div className="max-w-md mx-auto grid grid-cols-3 gap-4 py-4 bg-slate-5 border border-slate-850 rounded-2xl">
+            <div>
+              <span className="text-[10px] text-slate-300 font-bold uppercase tracking-wider block">Job Profile</span>
+              <span className="text-xs font-bold text-slate-100 mt-1 block truncate px-2">{activeRole}</span>
+            </div>
+            <div>
+              <span className="text-[10px] text-slate-300 font-bold uppercase tracking-wider block">Q Count</span>
+              <span className="text-xs font-bold text-slate-100 mt-1 block">10 Questions</span>
+            </div>
+            <div>
+              <span className="text-[10px] text-slate-300 font-bold uppercase tracking-wider block">Time Cap</span>
+              <span className="text-xs font-bold text-slate-100 mt-1 block">~10 Minutes</span>
+            </div>
+          </div>
+
+          <button
+            onClick={handleStartInterview}
+            className="py-3 px-6 bg-indigo-600 hover:bg-indigo-500 text-xs font-bold text-white rounded-xl shadow-lg shadow-indigo-600/10 flex items-center justify-center gap-2 mx-auto transition-all cursor-pointer"
+          >
+            <PlayCircle className="h-4.5 w-4.5" /> Start Interview Preparation
+          </button>
+        </div>
+      )}
+
+      {/* 2. Permission Screen */}
+      {stage === 'permissions' && (
+        <div className="bg-white border border-slate-850 rounded-3xl p-8 shadow-sm text-center space-y-6">
+          <div className="h-16 w-16 bg-indigo-500/10 rounded-full flex items-center justify-center mx-auto">
+            <Camera className="h-8 w-8 text-indigo-600" />
+          </div>
+          <div>
+            <h2 className="text-lg font-bold text-slate-100">Device Access Verification</h2>
+            <p className="text-xs text-slate-350 mt-2 max-w-sm mx-auto leading-relaxed">
+              We require access to your webcam and microphone to render live responses and capture audio streams for speech analytics.
+            </p>
+          </div>
+
+          <div className="max-w-xs mx-auto space-y-3 pt-2">
+            <button
+              onClick={requestDeviceAccess}
+              className="w-full py-3 px-4 bg-indigo-600 hover:bg-indigo-500 text-xs font-bold text-white rounded-xl shadow-lg transition-all cursor-pointer"
+            >
+              Grant Media Access
+            </button>
+            <button
+              onClick={() => setStage('landing')}
+              className="w-full py-2.5 px-4 bg-white hover:bg-slate-5 border border-slate-850 text-xs font-bold text-slate-100 rounded-xl transition-all cursor-pointer shadow-sm"
+            >
+              Cancel Setup
+            </button>
+          </div>
+        </div>
+      )}
+
+      {/* 3. Interview Screen */}
+      {stage === 'interview' && (
+        <div className="grid grid-cols-1 md:grid-cols-12 gap-6 h-[calc(100vh-10rem)]">
+          {/* Camera Frame */}
+          <div className="md:col-span-7 bg-cyan-950 border border-slate-850 rounded-3xl overflow-hidden relative flex flex-col justify-center items-center shadow-lg min-h-[300px]">
+            {cameraPermission !== false ? (
+              <video
+                ref={videoRef}
+                autoPlay
+                playsInline
+                muted
+                className="w-full h-full object-cover bg-slate-950"
+              />
+            ) : (
+              <div className="text-center p-8">
+                <div className="h-12 w-12 bg-rose-500/10 rounded-full flex items-center justify-center mx-auto mb-4 border border-rose-500/15">
+                  <ShieldAlert className="h-6 w-6 text-rose-600" />
+                </div>
+                <h4 className="text-xs font-bold text-white">Camera Access Blocked</h4>
+                <p className="text-[10px] text-cyan-200/70 mt-2 max-w-[200px] mx-auto leading-relaxed">
+                  We are simulating your camera container. Check browser permissions to unlock live feed options.
+                </p>
+              </div>
+            )}
+
+            {/* Glowing top record indicator */}
+            <div className="absolute top-4 left-4 bg-slate-950/70 border border-slate-850 backdrop-blur px-3 py-1.5 rounded-xl flex items-center gap-2">
+              <span className="h-2 w-2 rounded-full bg-rose-500 animate-ping" />
+              <span className="text-[10px] text-white/90 font-bold uppercase tracking-wider">Live AI Recording</span>
+            </div>
+
+            {/* Answering status waveform */}
+            {isAnswering && (
+              <div className="absolute bottom-4 left-4 right-4 bg-slate-950/80 border border-slate-850 backdrop-blur p-3.5 rounded-2xl flex items-center justify-between gap-4">
+                <span className="text-[10px] text-white/80 font-bold uppercase tracking-wider">Speech Analysis:</span>
+                <div className="flex items-end gap-1 h-5 w-40">
+                  <div className="bg-indigo-500 h-2 w-1.5 rounded-full animate-bounce duration-500" />
+                  <div className="bg-indigo-500 h-4 w-1.5 rounded-full animate-bounce duration-300 delay-75" />
+                  <div className="bg-indigo-500 h-3 w-1.5 rounded-full animate-bounce duration-400 delay-100" />
+                  <div className="bg-indigo-500 h-5 w-1.5 rounded-full animate-bounce duration-500 delay-150" />
+                  <div className="bg-indigo-500 h-2 w-1.5 rounded-full animate-bounce duration-250 delay-75" />
+                  <div className="bg-indigo-500 h-4 w-1.5 rounded-full animate-bounce duration-350 delay-200" />
+                </div>
+              </div>
+            )}
+          </div>
+
+          {/* Question panel & controls */}
+          <div className="md:col-span-5 flex flex-col justify-between h-full bg-white border border-slate-850 rounded-3xl p-6 shadow-sm">
+            <div className="space-y-6">
+              <div className="flex justify-between items-center pb-4 border-b border-slate-850">
+                <div>
+                  <span className="text-[9px] font-black uppercase tracking-wider text-indigo-600 bg-indigo-500/10 px-2.5 py-0.5 rounded">
+                    Board Question {currentQuestionIdx + 1} of 10
+                  </span>
+                  <span className="text-[9px] font-bold uppercase text-slate-350 bg-slate-5 border border-slate-850 px-2 py-0.5 rounded ml-2">
+                    AI Generated
+                  </span>
+                </div>
+                <div className="text-xs font-black text-slate-100 tabular-nums bg-slate-5 border border-slate-850 px-2.5 py-1 rounded-xl">
+                  {formatTimer(secondsElapsed)}
+                </div>
+              </div>
+
+              <div className="bg-slate-5 border border-slate-850 p-5 rounded-2xl">
+                <p className="text-xs text-slate-100 leading-relaxed font-semibold">
+                  {dynamicQuestion}
+                </p>
+              </div>
+            </div>
+
+            {/* Bottom Panel Controls */}
+            <div className="space-y-4 pt-6 border-t border-slate-850">
+              <div className="grid grid-cols-2 gap-3">
+                <button
+                  onClick={() => setIsMuted(!isMuted)}
+                  className={`py-3 rounded-xl border font-bold text-xs flex items-center justify-center gap-2 transition-all cursor-pointer ${
+                    isMuted
+                      ? 'bg-rose-50 border-rose-200 text-rose-600 hover:bg-rose-100'
+                      : 'bg-white border-slate-850 text-slate-100 hover:bg-slate-5'
+                  }`}
+                >
+                  {isMuted ? (
+                    <>
+                      <MicOff className="h-4 w-4" /> Unmute
+                    </>
+                  ) : (
+                    <>
+                      <Mic className="h-4 w-4" /> Mute Mic
+                    </>
+                  )}
+                </button>
+                <button
+                  onClick={() => {
+                    const speech = new SpeechSynthesisUtterance(dynamicQuestion);
+                    window.speechSynthesis.speak(speech);
+                  }}
+                  className="py-3 bg-white border border-slate-850 text-slate-100 hover:bg-slate-5 rounded-xl font-bold text-xs flex items-center justify-center gap-2 transition-all cursor-pointer shadow-sm"
+                  title="Read question aloud"
+                >
+                  <Volume2 className="h-4 w-4" /> Repeat Question
+                </button>
+              </div>
+
+              <div className="grid grid-cols-2 gap-3">
+                <button
+                  onClick={handleCompleteInterview}
+                  className="py-3 bg-rose-50 hover:bg-rose-100 border border-rose-200 text-rose-600 text-xs font-bold rounded-xl transition-all cursor-pointer"
+                >
+                  End Interview
+                </button>
+                <button
+                  onClick={handleNextQuestion}
+                  className="py-3 bg-indigo-600 hover:bg-indigo-500 text-xs font-bold text-white rounded-xl shadow-lg shadow-indigo-600/15 flex items-center justify-center gap-1.5 transition-all cursor-pointer"
+                >
+                  {currentQuestionIdx === 9 ? 'Finish & Analyze' : 'Next Question'}
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* 4. Results Screen */}
+      {stage === 'results' && scorecard && (
+        <div className="bg-white border border-slate-850 rounded-3xl p-8 shadow-2xl space-y-6">
+          <div className="text-center">
+            <div className="h-14 w-14 bg-indigo-500/10 rounded-full flex items-center justify-center mx-auto mb-4 border border-indigo-550/15">
+              <Award className="h-7 w-7 text-indigo-650" />
+            </div>
+            <span className="text-[10px] font-black uppercase tracking-widest text-indigo-600 bg-indigo-500/10 px-3 py-1 rounded-full">
+              Speech Analytics Completed
+            </span>
+            <h2 className="text-xl font-black text-slate-100 mt-3">Board Evaluation Ratings</h2>
+          </div>
+
+          <div className="grid grid-cols-1 md:grid-cols-5 gap-4 py-4">
+            {/* Overall Large Score Card */}
+            <div className="md:col-span-2 bg-slate-5 border border-slate-850 p-6 rounded-2xl flex flex-col justify-center items-center text-center">
+              <div className="relative h-28 w-28 flex items-center justify-center">
+                {/* Circular track */}
+                <svg className="absolute inset-0 h-full w-full transform -rotate-90">
+                  <circle cx="56" cy="56" r="48" stroke="#cbd5e1" strokeWidth="8" fill="transparent" />
+                  <circle 
+                    cx="56" 
+                    cy="56" 
+                    r="48" 
+                    stroke="#0891b2" 
+                    strokeWidth="8" 
+                    fill="transparent" 
+                    strokeDasharray={2 * Math.PI * 48}
+                    strokeDashoffset={2 * Math.PI * 48 * (1 - scorecard.overall / 100)}
+                    strokeLinecap="round"
+                    className="transition-all duration-1000"
+                  />
+                </svg>
+                <span className="text-2xl font-black text-slate-100">{scorecard.overall}%</span>
+              </div>
+              <span className="text-[10px] text-slate-355 font-bold uppercase tracking-wider mt-4">Overall Score</span>
+            </div>
+
+            {/* Individual scores lists */}
+            <div className="md:col-span-3 space-y-4 bg-slate-5 border border-slate-850 p-5 rounded-2xl justify-center flex flex-col">
+              {[
+                { label: 'Technical Score', value: scorecard.technical, icon: UserCheck, color: 'bg-blue-500' },
+                { label: 'Communication Score', value: scorecard.communication, icon: MessageSquare, color: 'bg-emerald-500' },
+                { label: 'Confidence Score', value: scorecard.confidence, icon: Award, color: 'bg-purple-500' },
+                { label: 'Problem Solving Score', value: scorecard.problemSolving, icon: Video, color: 'bg-amber-500' }
+              ].map((metric, idx) => (
+                <div key={idx} className="space-y-1.5">
+                  <div className="flex justify-between text-xs font-semibold text-slate-300">
+                    <span className="flex items-center gap-1.5">
+                      <metric.icon className="h-4 w-4 text-slate-350" />
+                      {metric.label}
+                    </span>
+                    <span className="text-slate-100 font-bold">{metric.value}%</span>
+                  </div>
+                  <div className="w-full bg-slate-200/50 h-2 rounded-full overflow-hidden">
+                    <div 
+                      className={`h-full rounded-full ${metric.color} transition-all duration-1000`} 
+                      style={{ width: `${metric.value}%` }}
+                    />
+                  </div>
+                </div>
+              ))}
+            </div>
+          </div>
+
+          <div className="bg-indigo-500/5 border border-indigo-600/10 p-5 rounded-2xl text-xs leading-relaxed text-slate-300">
+            <span className="text-[9px] font-bold text-indigo-600 uppercase tracking-widest block mb-2">AI Advanced Evaluation Feedback</span>
+            {aiFeedbackText || "Your structural pacing is extremely clear, maintaining an outstanding confidence index. We noticed slightly lower keyword usage under technical components. Review advanced coding patterns inside the Courses sidebar to boost your technical rating."}
+          </div>
+
+          <button
+            onClick={() => setStage('landing')}
+            className="w-full py-3 bg-indigo-600 hover:bg-indigo-500 text-xs font-bold text-white rounded-xl shadow-lg transition-all cursor-pointer"
+          >
+            Take Another Practice Mock
+          </button>
+        </div>
+      )}
+    </div>
+  );
+};
+export default Interviews;

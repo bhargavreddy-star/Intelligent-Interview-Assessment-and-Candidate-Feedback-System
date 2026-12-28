@@ -84,13 +84,9 @@ def signup_user(data):
         hashed_password
     )
 
-    print("CREATING USER =", email)
-
     users_collection.insert_one(
         user
     )
-
-    print("USER INSERTED =", email)
 
     return {
         "success": True,
@@ -138,11 +134,6 @@ def login_user(data):
             "success": False,
             "message": "Invalid password"
         }
-    
-    print(
-        "LOGIN USER =",
-        user["email"]
-    )
 
     token = create_access_token(
         {

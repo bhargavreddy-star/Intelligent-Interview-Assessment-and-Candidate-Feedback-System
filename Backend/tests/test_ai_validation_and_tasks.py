@@ -55,13 +55,26 @@ class _InMemoryCollection:
         self.docs.append(inserted)
         return SimpleNamespace(inserted_id=inserted["_id"])
 
-    def update_one(self, query, update):
+    def update_one(self, query, update, upsert=False):
         for doc in self.docs:
             if self._matches(doc, query):
                 for k, v in update.get("$set", {}).items():
                     doc[k] = v
-                return SimpleNamespace(matched_count=1, modified_count=1)
-        return SimpleNamespace(matched_count=0, modified_count=0)
+                for k, v in update.get("$inc", {}).items():
+                    doc[k] = doc.get(k, 0) + v
+                return SimpleNamespace(matched_count=1, modified_count=1, upserted_id=None)
+        if upsert:
+            new_doc = {}
+            for k, v in (query or {}).items():
+                if not str(k).startswith("$") and not isinstance(v, dict):
+                    new_doc[k] = v
+            for k, v in update.get("$set", {}).items():
+                new_doc[k] = v
+            for k, v in update.get("$inc", {}).items():
+                new_doc[k] = new_doc.get(k, 0) + v
+            inserted = self.insert_one(new_doc)
+            return SimpleNamespace(matched_count=0, modified_count=0, upserted_id=inserted.inserted_id)
+        return SimpleNamespace(matched_count=0, modified_count=0, upserted_id=None)
 
 
 class _FakeDatabase:
@@ -122,6 +135,7 @@ def _import_services():
             "services.ai_service",
             "services.gemini_service",
             "services.interview_service",
+            "services.question_bank_service",
             "services.assessment_generation_service",
             "services.course_service",
             "services.topic_assessment_service",
@@ -399,7 +413,9 @@ class TestIndependentPythonValidationAndRetries(unittest.TestCase):
             "ask_gemini",
             side_effect=[json.dumps(tech_b1), json.dumps(tech_b2), json.dumps(apt_b3), json.dumps(comm_b4)],
         ) as mocked_ask:
-            res = svc.generate_assessment_questions(SimpleNamespace(role="Backend Developer", description="Python"))
+            res = svc.generate_assessment_questions_with_ai(
+                SimpleNamespace(role="Backend Developer", description="Python")
+            )
 
         self.assertEqual(mocked_ask.call_count, 4)
         self.assertTrue(res["success"])
@@ -453,7 +469,9 @@ class TestIndependentPythonValidationAndRetries(unittest.TestCase):
                 json.dumps(comm_b4),
             ],
         ) as mocked_rep:
-            rep_res = svc.generate_assessment_questions(SimpleNamespace(role="Backend Developer", description="Python"))
+            rep_res = svc.generate_assessment_questions_with_ai(
+                SimpleNamespace(role="Backend Developer", description="Python")
+            )
 
         self.assertEqual(mocked_rep.call_count, 5)
         self.assertTrue(rep_res["success"])
@@ -655,7 +673,9 @@ class TestIndependentPythonValidationAndRetries(unittest.TestCase):
                 return _FakeHTTPResponse(json.dumps({"message": {"content": payload}}))
 
             with patch("urllib.request.urlopen", side_effect=assess_opener):
-                assess_svc.generate_assessment_questions(SimpleNamespace(role="Backend Developer", description="Python"))
+                assess_svc.generate_assessment_questions_with_ai(
+                    SimpleNamespace(role="Backend Developer", description="Python")
+                )
             with patch("urllib.request.urlopen", side_effect=fake_urlopen_for(json.dumps(_valid_indexed_topic_content()))):
                 course_svc.generate_topic_content(SimpleNamespace(topic="JWT"))
             with patch(
@@ -770,7 +790,7 @@ class TestIndependentPythonValidationAndRetries(unittest.TestCase):
 
         diagnostics: list[dict] = []
         with patch.object(assess_svc, "ask_gemini", side_effect=fake_ask):
-            res = assess_svc.generate_assessment_questions(
+            res = assess_svc.generate_assessment_questions_with_ai(
                 SimpleNamespace(role="Backend Developer", description="Python"),
                 diagnostics_out=diagnostics,
             )
@@ -814,7 +834,7 @@ class TestIndependentPythonValidationAndRetries(unittest.TestCase):
             return body
 
         with patch.object(assess_svc, "ask_gemini", side_effect=fake_ask):
-            res = assess_svc.generate_assessment_questions(
+            res = assess_svc.generate_assessment_questions_with_ai(
                 SimpleNamespace(role="Backend Developer", description="Python")
             )
 
@@ -852,7 +872,7 @@ class TestIndependentPythonValidationAndRetries(unittest.TestCase):
                 json.dumps(comm_b4),
             ],
         ) as mocked_ask:
-            res = assess_svc.generate_assessment_questions(
+            res = assess_svc.generate_assessment_questions_with_ai(
                 SimpleNamespace(role="Backend Developer", description="Python")
             )
 
@@ -899,7 +919,7 @@ class TestIndependentPythonValidationAndRetries(unittest.TestCase):
                 json.dumps(comm_b4),
             ],
         ) as mocked_ask:
-            res = assess_svc.generate_assessment_questions(
+            res = assess_svc.generate_assessment_questions_with_ai(
                 SimpleNamespace(role="Backend Developer", description="Python")
             )
 
@@ -927,7 +947,7 @@ class TestIndependentPythonValidationAndRetries(unittest.TestCase):
                 always_dup,
             ],
         ) as mocked_ask:
-            res = assess_svc.generate_assessment_questions(
+            res = assess_svc.generate_assessment_questions_with_ai(
                 SimpleNamespace(role="Backend Developer", description="Python")
             )
 
@@ -1282,7 +1302,7 @@ class TestLiveOllamaAllSevenTasks(unittest.TestCase):
         self.assertEqual(len(eval_res["weaknesses"]), 3)
         self.assertEqual(len(eval_res["next_steps"]), 3)
 
-        # 4. assessment_generate
+        # 4. assessment_generate (fast hybrid bank) + live AI batch check
         assess_res = assess_svc.generate_assessment_questions(
             SimpleNamespace(role="Backend Developer", description="Python, FastAPI, MongoDB, REST APIs")
         )

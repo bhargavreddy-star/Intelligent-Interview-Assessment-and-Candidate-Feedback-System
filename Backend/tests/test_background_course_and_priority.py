@@ -32,6 +32,7 @@ _APP_MODULES = (
     "services.ollama_service",
     "services.ai_validation",
     "services.ai_service",
+    "services.question_bank_service",
     "services.assessment_generation_service",
     "services.course_service",
     "services.career_service",
@@ -545,7 +546,7 @@ class TestBackgroundCourseGeneration(unittest.TestCase):
             "urllib.request.urlopen", side_effect=fake_assess_urlopen
         ):
             t_assess = threading.Thread(
-                target=assess_svc.generate_assessment_questions,
+                target=assess_svc.generate_assessment_questions_with_ai,
                 args=(SimpleNamespace(role="Backend Developer", description="Python"),),
             )
             t_assess.start()

@@ -59,6 +59,120 @@ def get_last_response_meta() -> dict[str, Any]:
 PRIORITY_INTERACTIVE = 0
 PRIORITY_BACKGROUND = 1
 
+DEFAULT_RUNTIME_COOLDOWN_SECONDS = 45.0
+MAX_RUNTIME_COOLDOWN_SECONDS = 120.0
+
+_COOLDOWN_LOCK = threading.Lock()
+_COOLDOWN_UNTIL: float = 0.0
+_COOLDOWN_REASON: str | None = None
+_CONSECUTIVE_RUNTIME_FAILURES: int = 0
+
+
+def classify_ollama_runtime_error(message: str | None) -> str | None:
+    """Classify runtime/GPU/connectivity failures from an Ollama error string."""
+    if not message:
+        return None
+    lowered = message.lower()
+    if any(
+        marker in lowered
+        for marker in (
+            "cuda error",
+            "shared object initialization failed",
+            "cublas",
+            "cufft",
+            "cusparse",
+        )
+    ):
+        return "cuda_error"
+    if any(
+        marker in lowered
+        for marker in (
+            "out of memory",
+            "failed to allocate",
+            "not enough memory",
+        )
+    ):
+        return "oom_error"
+    if any(
+        marker in lowered
+        for marker in (
+            "llama-server",
+            "process has terminated",
+            "exit status 0x",
+            "runner process",
+            "signal: killed",
+        )
+    ):
+        return "llama_server_terminated"
+    if "ollama http 5" in lowered:
+        return "http_500"
+    if any(
+        marker in lowered
+        for marker in (
+            "unable to connect to ollama",
+            "connection refused",
+            "ollama busy; request timed out waiting for gpu slot",
+        )
+    ):
+        return "ollama_unavailable"
+    return None
+
+
+def is_ollama_runtime_failure(message: str | None) -> bool:
+    """Return True when an error reflects Ollama runtime/GPU/connectivity failure."""
+    return classify_ollama_runtime_error(message) is not None
+
+
+def _get_runtime_cooldown_base() -> float:
+    raw = (os.getenv("OLLAMA_RUNTIME_COOLDOWN_SECONDS") or "").strip()
+    if raw:
+        try:
+            val = float(raw)
+            return max(0.0, val)
+        except ValueError:
+            pass
+    return DEFAULT_RUNTIME_COOLDOWN_SECONDS
+
+
+def _enter_runtime_cooldown(reason: str) -> float:
+    global _COOLDOWN_UNTIL, _COOLDOWN_REASON, _CONSECUTIVE_RUNTIME_FAILURES
+    base = _get_runtime_cooldown_base()
+    if base <= 0:
+        return 0.0
+    with _COOLDOWN_LOCK:
+        _CONSECUTIVE_RUNTIME_FAILURES += 1
+        exponent = min(_CONSECUTIVE_RUNTIME_FAILURES - 1, 2)
+        duration = min(MAX_RUNTIME_COOLDOWN_SECONDS, base * (2 ** exponent))
+        _COOLDOWN_UNTIL = time.monotonic() + duration
+        _COOLDOWN_REASON = reason
+        return duration
+
+
+def _clear_runtime_cooldown() -> None:
+    global _COOLDOWN_UNTIL, _COOLDOWN_REASON, _CONSECUTIVE_RUNTIME_FAILURES
+    with _COOLDOWN_LOCK:
+        _COOLDOWN_UNTIL = 0.0
+        _COOLDOWN_REASON = None
+        _CONSECUTIVE_RUNTIME_FAILURES = 0
+
+
+def reset_ollama_cooldown() -> None:
+    """Explicitly clear runtime failure cooldown state (primarily for tests/recovery)."""
+    _clear_runtime_cooldown()
+
+
+def get_ollama_cooldown_status() -> dict[str, Any]:
+    """Return current bounded runtime failure cooldown state."""
+    with _COOLDOWN_LOCK:
+        remaining = max(0.0, _COOLDOWN_UNTIL - time.monotonic())
+        active = remaining > 0
+        return {
+            "active": active,
+            "remaining_seconds": round(remaining, 2),
+            "reason": _COOLDOWN_REASON if active else None,
+            "consecutive_failures": _CONSECUTIVE_RUNTIME_FAILURES if active else 0,
+        }
+
 
 class _OllamaPriorityGate:
     """Serialize local Ollama GPU calls while prioritizing interactive tasks."""
@@ -202,6 +316,30 @@ def generate_chat_response(
     base_url, model, env_timeout = get_ollama_config()
     effective_timeout = env_timeout if timeout is None else timeout
 
+    cooldown = get_ollama_cooldown_status()
+    if cooldown["active"]:
+        c_reason = cooldown["reason"]
+        # Skip immediately during GPU crash cooldowns, or for any background task while offline/cooling down.
+        if priority == PRIORITY_BACKGROUND or c_reason in (
+            "cuda_error",
+            "oom_error",
+            "llama_server_terminated",
+            "http_500",
+        ):
+            _record_meta(
+                {
+                    "model": model,
+                    "elapsed_seconds": 0.0,
+                    "done_reason": "runtime_cooldown",
+                    "cooldown_reason": c_reason,
+                },
+                metadata_out,
+            )
+            return (
+                f"AI Error: Ollama runtime in cooldown ({c_reason}); "
+                f"retry after {cooldown['remaining_seconds']:.1f}s"
+            )
+
     options: dict[str, Any] = {
         "temperature": temperature,
         "num_predict": max_tokens,
@@ -246,12 +384,27 @@ def generate_chat_response(
     except urllib.error.HTTPError as exc:
         elapsed = time.perf_counter() - t0
         detail = _extract_http_error(exc)
+        err_msg = f"AI Error: Ollama HTTP {exc.code} ({model}) - {detail}"
+        runtime_kind = classify_ollama_runtime_error(err_msg)
+        if exc.code >= 500 or runtime_kind in ("cuda_error", "oom_error", "llama_server_terminated"):
+            cooldown_kind = runtime_kind or "http_500"
+            cooldown_sec = _enter_runtime_cooldown(cooldown_kind)
+            print(
+                f"[Ollama RUNTIME FAILURE] kind={cooldown_kind} http={exc.code} "
+                f"cooldown={cooldown_sec:.1f}s detail={detail}"
+            )
+        else:
+            print(f"[Ollama ERROR] model={model} duration={elapsed:.2f}s http={exc.code} detail={detail}")
         _record_meta(
-            {"model": model, "elapsed_seconds": round(elapsed, 2), "done_reason": f"http_{exc.code}"},
+            {
+                "model": model,
+                "elapsed_seconds": round(elapsed, 2),
+                "done_reason": f"http_{exc.code}",
+                "runtime_error_kind": runtime_kind,
+            },
             metadata_out,
         )
-        print(f"[Ollama ERROR] model={model} duration={elapsed:.2f}s http={exc.code} detail={detail}")
-        return f"AI Error: Ollama HTTP {exc.code} ({model}) - {detail}"
+        return err_msg
     except urllib.error.URLError as exc:
         elapsed = time.perf_counter() - t0
         if isinstance(exc.reason, (TimeoutError, socket.timeout)):
@@ -261,6 +414,7 @@ def generate_chat_response(
             )
             print(f"[Ollama TIMEOUT] model={model} duration={elapsed:.2f}s limit={effective_timeout:g}s")
             return f"AI Error: Ollama request timed out after {effective_timeout:g}s"
+        _enter_runtime_cooldown("ollama_unavailable")
         _record_meta(
             {"model": model, "elapsed_seconds": round(elapsed, 2), "done_reason": "connection_error"},
             metadata_out,
@@ -305,11 +459,20 @@ def generate_chat_response(
         return "AI Error: Malformed response structure from Ollama"
 
     if data.get("error"):
+        err_str = f"AI Error: Ollama error - {data['error']}"
+        runtime_kind = classify_ollama_runtime_error(err_str)
+        if runtime_kind:
+            _enter_runtime_cooldown(runtime_kind)
         _record_meta(
-            {"model": model, "elapsed_seconds": round(elapsed, 2), "done_reason": "ollama_error"},
+            {
+                "model": model,
+                "elapsed_seconds": round(elapsed, 2),
+                "done_reason": "ollama_error",
+                "runtime_error_kind": runtime_kind,
+            },
             metadata_out,
         )
-        return f"AI Error: Ollama error - {data['error']}"
+        return err_str
 
     message = data.get("message")
     content = message.get("content") if isinstance(message, dict) else None
@@ -346,6 +509,7 @@ def generate_chat_response(
     if not isinstance(content, str) or not content.strip():
         return "AI Error: Empty response from Ollama"
 
+    _clear_runtime_cooldown()
     return content
 
 

@@ -17,7 +17,12 @@ from services.ai_validation import (
     validate_and_convert_indexed_assessment_item,
     validate_assessment_questions,
 )
-from services.ollama_service import get_task_timeout, interactive_ollama_session
+from services.ollama_service import (
+    PRIORITY_BACKGROUND,
+    PRIORITY_INTERACTIVE,
+    get_task_timeout,
+    interactive_ollama_session,
+)
 
 TARGET_CATEGORY_COUNTS: dict[str, int] = {
     "Technical": 4,
@@ -201,6 +206,7 @@ def _invoke_model(
     *,
     count: int,
     concise_retry: bool = False,
+    priority: int = PRIORITY_INTERACTIVE,
 ) -> tuple[str, dict[str, Any], float]:
     if state["calls_used"] >= MAX_TOTAL_ASSESSMENT_CALLS:
         raise RuntimeError("Exceeded maximum assessment generation attempts.")
@@ -222,6 +228,7 @@ def _invoke_model(
         response_format=get_assessment_schema(count),
         timeout=min(remaining_budget, 180.0 if count > 1 else 120.0),
         metadata_out=call_meta,
+        priority=priority,
     )
     elapsed = time.perf_counter() - t0
     state["last_raw"] = raw or state["last_raw"]
@@ -522,11 +529,89 @@ def _split_batch(
             raise RuntimeError(f"Unable to generate {category} question after splitting.")
 
 
-def generate_assessment_questions(
+def generate_question_bank_batch_with_ai(
+    role: str,
+    description: str,
+    category: str,
+    *,
+    count: int = 2,
+    existing_norms: set[str] | None = None,
+    avoid_hints: list[str] | None = None,
+    priority: int = PRIORITY_BACKGROUND,
+) -> tuple[list[dict[str, Any]], str | None]:
+    """Generate a small validated indexed MCQ batch for background question bank replenishment."""
+    if category not in ALLOWED_ASSESSMENT_CATEGORIES:
+        return [], f"Invalid category {category!r}"
+
+    batch_count = max(1, min(count, 3))
+    settings = get_assessment_generation_settings(batch_count)
+    prompt = _build_batch_prompt(
+        role,
+        description or role,
+        category,
+        batch_count,
+        "core practical concepts and real-world scenarios",
+        avoid_hints=avoid_hints or [],
+    )
+    call_meta: dict[str, Any] = {}
+    raw = ask_gemini(
+        prompt,
+        temperature=settings["temperature"],
+        max_tokens=settings["num_predict"],
+        num_ctx=settings["num_ctx"],
+        top_p=settings["top_p"],
+        response_format=get_assessment_schema(batch_count),
+        timeout=min(get_task_timeout("assessment_generate"), 180.0),
+        metadata_out=call_meta,
+        priority=priority,
+    )
+
+    if not raw or raw.startswith("AI Error"):
+        return [], raw or "AI did not return a response"
+    if call_meta.get("done_reason") == "length":
+        return [], "truncated_length"
+
+    try:
+        parsed = json.loads(strip_markdown_fences(raw))
+    except Exception as exc:
+        return [], f"Invalid JSON: {exc}"
+
+    candidates = [parsed] if (batch_count == 1 and isinstance(parsed, dict)) else parsed
+    if not isinstance(candidates, list):
+        return [], "Expected JSON list of questions"
+
+    seen_norms = set(existing_norms or set())
+    accepted_raw: list[dict[str, Any]] = []
+    for idx, item in enumerate(candidates, start=1):
+        converted, err = validate_and_convert_indexed_assessment_item(
+            item,
+            idx=idx,
+            expected_category=category,
+            existing_questions=seen_norms,
+        )
+        if err is not None or converted is None:
+            continue
+        seen_norms.add(normalize_question_text(converted["question"]))
+        accepted_raw.append(
+            {
+                "question": converted["question"],
+                "options": converted["options"],
+                "correctAnswerIndex": int(item["correctAnswerIndex"]),
+                "category": converted["category"],
+            }
+        )
+
+    if not accepted_raw:
+        return [], "No valid unique questions generated in batch"
+    return accepted_raw, None
+
+
+def generate_assessment_questions_with_ai(
     data,
     *,
     diagnostics_out: list[dict[str, Any]] | None = None,
 ):
+    """Run live adaptive 2-2-3-3 Mistral assessment generation (used for AI generation & maintenance)."""
     role = data.role.strip()
     description = data.description.strip()
 
@@ -584,10 +669,30 @@ def generate_assessment_questions(
 
     total_dt = time.perf_counter() - total_t0
     print(
-        f"[Assessment] Validated 10 unique questions in {total_dt:.2f}s "
+        f"[Assessment AI] Validated 10 unique questions in {total_dt:.2f}s "
         f"(calls={state['calls_used']}, distribution={state['accepted_counts']})"
     )
     return {
         "success": True,
         "questions": accepted,
     }
+
+
+def generate_assessment_questions(
+    data,
+    *,
+    user_email: str | None = None,
+    diagnostics_out: list[dict[str, Any]] | None = None,
+):
+    """Serve instant 10-question assessment from MongoDB question bank with curated fallback."""
+    from services.question_bank_service import select_assessment_questions
+
+    role = (getattr(data, "role", "") or "").strip()
+    description = (getattr(data, "description", "") or "").strip()
+    student_email = (user_email or getattr(data, "user_email", None) or "").strip().lower() or None
+
+    return select_assessment_questions(
+        role,
+        description,
+        user_email=student_email,
+    )

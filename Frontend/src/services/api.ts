@@ -51,6 +51,9 @@ async function request<T>(path: string, options: RequestInit = {}): Promise<T> {
   return response.json() as Promise<T>;
 }
 
+let submitAssessmentInFlight: Promise<{ success: boolean; level: string; score: number }> | null = null;
+let submitAssessmentInFlightKey: string | null = null;
+
 export const api = {
   // Authentication
   signup: async (
@@ -125,15 +128,29 @@ export const api = {
   },
 
   // Assessment
-  submitAssessment: async (userEmail: string, score: number, level: string ) => {
-    return request<{ success: boolean; level: string; score: number }>('/assessment/submit', {
+  submitAssessment: async (userEmail: string, score: number, level: string) => {
+    const payloadKey = `${userEmail.trim().toLowerCase()}::${score}::${level}`;
+    if (submitAssessmentInFlight && submitAssessmentInFlightKey === payloadKey) {
+      return submitAssessmentInFlight;
+    }
+
+    const activePromise = request<{ success: boolean; level: string; score: number }>('/assessment/submit', {
       method: 'POST',
       body: JSON.stringify({
         user_email: userEmail,
         score,
         level
       }),
+    }).finally(() => {
+      if (submitAssessmentInFlight === activePromise) {
+        submitAssessmentInFlight = null;
+        submitAssessmentInFlightKey = null;
+      }
     });
+
+    submitAssessmentInFlight = activePromise;
+    submitAssessmentInFlightKey = payloadKey;
+    return activePromise;
   },
 
   // Dashboard Sync

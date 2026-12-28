@@ -63,7 +63,10 @@ interface AppContextType {
   logout: () => void;
   selectCareer: (role: string, description: string, skills: string[], time: number) => Promise<void>;
   switchCareer: (role: string) => void;
-  updateLevel: (newLevel: SkillLevel) => Promise<void>;
+  updateLevel: (
+    newLevel: SkillLevel,
+    options?: { skipSubmit?: boolean; score?: number }
+  ) => Promise<void>;
   setAssessmentCompleted: (completed: boolean) => void;
   completeTopic: (topicId: string) => Promise<void>;
   addInterviewAttempt: (attempt: Omit<InterviewAttempt, 'id' | 'date'>) => void;
@@ -152,6 +155,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   });
 
   const syncInFlightRef = useRef<Promise<void> | null>(null);
+  const levelUpdateInFlightRef = useRef<Promise<void> | null>(null);
 
   const [gamification, setGamification] = useState(() => {
     const stored = localStorage.getItem('ai_gamification');
@@ -581,22 +585,43 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     }
   };
 
-  const updateLevel = async (newLevel: SkillLevel) => {
+  const updateLevel = async (
+    newLevel: SkillLevel,
+    options?: { skipSubmit?: boolean; score?: number }
+  ) => {
     if (!user?.email) return;
+    if (levelUpdateInFlightRef.current) {
+      return levelUpdateInFlightRef.current;
+    }
 
+    const runUpdate = (async () => {
+      try {
+        setLevel(newLevel);
+
+        if (!options?.skipSubmit) {
+          let score = typeof options?.score === 'number' ? options.score : 3;
+          if (typeof options?.score !== 'number') {
+            if (newLevel === 'Intermediate') score = 6;
+            if (newLevel === 'Advanced') score = 9;
+          }
+          await api.submitAssessment(user.email, score, newLevel);
+        }
+
+        await syncWithBackend();
+
+        addNotification('Skill Level Synchronized', `Skill set classified as ${newLevel} in Database.`, 'info');
+      } catch (err: any) {
+        console.error('Failed to submit assessment to database:', err);
+      }
+    })();
+
+    levelUpdateInFlightRef.current = runUpdate;
     try {
-      setLevel(newLevel);
-
-      let score = 3;
-      if (newLevel === 'Intermediate') score = 6;
-      if (newLevel === 'Advanced') score = 9;
-
-      await api.submitAssessment(user.email, score, newLevel);
-      await syncWithBackend();
-
-      addNotification('Skill Level Synchronized', `Skill set classified as ${newLevel} in Database.`, 'info');
-    } catch (err: any) {
-      console.error('Failed to submit assessment to database:', err);
+      await runUpdate;
+    } finally {
+      if (levelUpdateInFlightRef.current === runUpdate) {
+        levelUpdateInFlightRef.current = null;
+      }
     }
   };
 

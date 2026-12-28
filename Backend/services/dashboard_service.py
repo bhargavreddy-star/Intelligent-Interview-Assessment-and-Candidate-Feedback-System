@@ -149,8 +149,6 @@ def get_dashboard(email):
             2
         )
 
-    print("ASSESSMENT DATA =", assessment)
-
     return {
         "success": True,
 

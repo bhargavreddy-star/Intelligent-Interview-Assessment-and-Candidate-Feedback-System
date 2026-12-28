@@ -768,13 +768,32 @@ def parse_weak_areas(raw_text: str) -> tuple[list[str] | None, str | None]:
 
 
 def is_unrecoverable_ai_error(message: str | None) -> bool:
-    """Return True for offline/missing-model errors where fallback retries cannot help."""
+    """Return True for offline, missing-model, CUDA/OOM/HTTP-5xx runtime, or cooldown errors."""
     if not message:
         return False
-    return (
-        "Unable to connect to Ollama" in message
-        or "Ollama HTTP 404" in message
+    lowered = message.lower()
+    if (
+        "unable to connect to ollama" in lowered
+        or "ollama http 404" in lowered
+        or "ollama http 5" in lowered
+        or "ollama runtime in cooldown" in lowered
         or message == "AI Error: Empty prompt"
+    ):
+        return True
+    return any(
+        marker in lowered
+        for marker in (
+            "cuda error",
+            "shared object initialization failed",
+            "out of memory",
+            "failed to allocate",
+            "not enough memory",
+            "llama-server",
+            "process has terminated",
+            "exit status 0x",
+            "runner process",
+            "signal: killed",
+        )
     )
 
 

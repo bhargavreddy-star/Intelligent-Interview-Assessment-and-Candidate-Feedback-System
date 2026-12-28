@@ -143,7 +143,13 @@ Frontend runs on `http://localhost:5173`; backend API docs run on `http://localh
    set RUN_LIVE_OLLAMA_TESTS=1
    Backend\venv\Scripts\python.exe -m unittest discover -s Backend\tests -v
    ```
-4. **Test the `/ai/test` endpoint with Ollama running:**
+4. **Seed & validate the Assessment Question Bank (recommended for sub-second assessment loading):**
+   ```cmd
+   Backend\venv\Scripts\python.exe Backend\scripts\validate_question_bank.py
+   Backend\venv\Scripts\python.exe Backend\scripts\seed_question_bank.py
+   Backend\venv\Scripts\python.exe Backend\scripts\benchmark_assessment_latency.py --runs 30
+   ```
+5. **Test the `/ai/test` endpoint with Ollama running:**
    ```cmd
    curl http://localhost:8000/ai/test
    ```

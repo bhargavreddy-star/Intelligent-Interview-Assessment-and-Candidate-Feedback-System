@@ -15,6 +15,8 @@ export const AssessmentTest: React.FC = () => {
   const [timeLeft, setTimeLeft] = useState(ASSESSMENT_DURATION_SECONDS);
   const [testSubmitted, setTestSubmitted] = useState(false);
   const [isSubmitting, setIsSubmitting] = useState(false);
+  const [submitError, setSubmitError] = useState<string | null>(null);
+  const [isContinuing, setIsContinuing] = useState(false);
   const [questions, setQuestions] = useState<any[]>([]);
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState<string | null>(null);
@@ -24,6 +26,10 @@ export const AssessmentTest: React.FC = () => {
   const isMountedRef = useRef(true);
   const activeLoadKeyRef = useRef<string | null>(null);
   const submittingRef = useRef(false);
+  const continuingRef = useRef(false);
+  const autoSubmittedOnTimeoutRef = useRef(false);
+  const submittedToServerRef = useRef(false);
+  const lastSubmittedRef = useRef<{ score: number; level: 'Beginner' | 'Intermediate' | 'Advanced' } | null>(null);
   const handleSubmitRef = useRef<() => Promise<void>>(async () => {});
 
   useEffect(() => {
@@ -53,8 +59,12 @@ export const AssessmentTest: React.FC = () => {
     if (forceRetry) {
       setLoading(true);
       setLoadError(null);
+      setSubmitError(null);
       setQuestions([]);
       setTimeLeft(ASSESSMENT_DURATION_SECONDS);
+      autoSubmittedOnTimeoutRef.current = false;
+      submittedToServerRef.current = false;
+      lastSubmittedRef.current = null;
     }
 
     try {
@@ -163,8 +173,11 @@ export const AssessmentTest: React.FC = () => {
       !loading &&
       !testSubmitted &&
       !loadError &&
+      !submittingRef.current &&
+      !autoSubmittedOnTimeoutRef.current &&
       questions.length === 10
     ) {
+      autoSubmittedOnTimeoutRef.current = true;
       void handleSubmitRef.current();
     }
   }, [timeLeft, loading, testSubmitted, loadError, questions.length]);
@@ -199,6 +212,7 @@ export const AssessmentTest: React.FC = () => {
 
     submittingRef.current = true;
     setIsSubmitting(true);
+    setSubmitError(null);
 
     try {
       let correctCount = 0;
@@ -222,27 +236,34 @@ export const AssessmentTest: React.FC = () => {
       setFinalLevel(assignedLevel);
 
       if (user?.email) {
-        try {
-          await api.submitAssessment(
-            user.email,
-            calculatedScore,
-            assignedLevel
-          );
-
-          console.log(
-            "Assessment saved:",
-            calculatedScore,
-            assignedLevel
-          );
-        } catch (err) {
-          console.error(
-            "Assessment save failed:",
-            err
-          );
-        }
+        await api.submitAssessment(
+          user.email,
+          calculatedScore,
+          assignedLevel
+        );
+        submittedToServerRef.current = true;
+        console.log(
+          "Assessment saved:",
+          calculatedScore,
+          assignedLevel
+        );
+      } else {
+        submittedToServerRef.current = false;
       }
 
+      lastSubmittedRef.current = {
+        score: calculatedScore,
+        level: assignedLevel,
+      };
       setTestSubmitted(true);
+    } catch (err: any) {
+      console.error(
+        "Assessment save failed:",
+        err
+      );
+      if (isMountedRef.current) {
+        setSubmitError(err?.message || 'Failed to save assessment. Please retry.');
+      }
     } finally {
       submittingRef.current = false;
       if (isMountedRef.current) {
@@ -387,19 +408,35 @@ export const AssessmentTest: React.FC = () => {
           </div>
 
           <button
-            disabled={!selectedPackage}
+            disabled={!selectedPackage || isContinuing}
             onClick={async () => {
+              if (!selectedPackage || continuingRef.current) return;
+              continuingRef.current = true;
+              setIsContinuing(true);
+              try {
+                const alreadySavedSameLevel =
+                  submittedToServerRef.current &&
+                  lastSubmittedRef.current?.level === selectedPackage;
+                await updateLevel(
+                  selectedPackage as
+                  'Beginner' |
+                  'Intermediate' |
+                  'Advanced',
+                  {
+                    skipSubmit: alreadySavedSameLevel,
+                    score: lastSubmittedRef.current?.score,
+                  }
+                );
 
-              await updateLevel(
-                selectedPackage as
-                'Beginner' |
-                'Intermediate' |
-                'Advanced'
-              );
+                setAssessmentCompleted(true);
 
-              setAssessmentCompleted(true);
-
-              navigate('/dashboard');
+                navigate('/dashboard');
+              } finally {
+                continuingRef.current = false;
+                if (isMountedRef.current) {
+                  setIsContinuing(false);
+                }
+              }
             }}
             className="w-full mt-8 py-4 rounded-2xl bg-indigo-600 text-white font-bold disabled:opacity-50"
           >
@@ -482,6 +519,12 @@ export const AssessmentTest: React.FC = () => {
           </div>
         </div>
 
+        {submitError && (
+          <p className="text-xs font-semibold text-rose-600 mb-3 text-center">
+            {submitError}
+          </p>
+        )}
+
         {/* Action Controls */}
         <div className="flex justify-between gap-4">
           <button
@@ -495,7 +538,7 @@ export const AssessmentTest: React.FC = () => {
           {currentIdx === totalQuestions - 1 ? (
             <button
               onClick={handleSubmit}
-              disabled={isSubmitting || Object.keys(answers).length < totalQuestions}
+              disabled={isSubmitting || testSubmitted || Object.keys(answers).length < totalQuestions}
               className="px-6 py-2.5 bg-indigo-600 hover:bg-indigo-500 text-xs font-bold text-white rounded-xl shadow-lg shadow-indigo-600/10 flex items-center gap-1.5 transition-all disabled:opacity-40 cursor-pointer"
             >
               Submit Assessment <Award className="h-4 w-4" />

@@ -128,6 +128,7 @@ def _import_with_stub_db():
             "services.ai_service",
             "services.gemini_service",
             "services.interview_service",
+            "services.question_bank_service",
             "services.assessment_generation_service",
             "services.course_service",
             "services.topic_assessment_service",
@@ -422,7 +423,9 @@ class TestBackendFeatureContracts(unittest.TestCase):
             "ask_gemini",
             side_effect=[json.dumps(tech_b1), json.dumps(tech_b2), json.dumps(apt_b3), json.dumps(comm_b4)],
         ):
-            res = svc.generate_assessment_questions(SimpleNamespace(role="Backend Developer", description="FastAPI"))
+            res = svc.generate_assessment_questions_with_ai(
+                SimpleNamespace(role="Backend Developer", description="FastAPI")
+            )
         self.assertTrue(res["success"])
         self.assertEqual(len(res["questions"]), 10)
         for q in res["questions"]:

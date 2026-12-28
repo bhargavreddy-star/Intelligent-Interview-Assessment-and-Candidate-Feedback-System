@@ -2,6 +2,21 @@
 .env
 .env.*
 !.env.example
+!Backend/.env.example
+!Frontend/.env.example
+
+# Large AI model weights & training artifacts (e.g., 4.4 GB GGUF)
+*.gguf
+*.ggml
+*.bin
+*.safetensors
+*.pt
+*.pth
+*.ckpt
+*.onnx
+Backend/ollama/*.gguf
+fine_tuning/outputs/
+fine_tuning/checkpoints/
 
 # Python virtual environments
 venv/
@@ -16,10 +31,11 @@ __pycache__/
 *.egg-info/
 .pytest_cache/
 
-# Node / Frontend
+# Node / Frontend & Vercel
 node_modules/
 dist/
 dist-ssr/
+.vercel/
 *.local
 logs/
 *.log
@@ -34,3 +50,5 @@ pnpm-debug.log*
 .idea/
 .DS_Store
 Thumbs.db
+
+AI_Interview_Assistant_Adapter.zip

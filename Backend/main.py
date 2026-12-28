@@ -1,3 +1,5 @@
+import os
+
 from fastapi import FastAPI
 
 from database.db import db
@@ -51,15 +53,25 @@ app = FastAPI(
     version="1.0.0"
 )
 
-# Enable CORS for frontend integration
+# Enable CORS for local development and optional Vercel frontend deployments
+_default_cors_origins = [
+    "http://localhost:5173",
+    "http://localhost:3000",
+    "http://127.0.0.1:5173",
+    "http://127.0.0.1:3000",
+]
+_extra_cors_origins = [
+    origin.strip().rstrip("/")
+    for origin in (os.getenv("FRONTEND_CORS_ORIGINS") or "").split(",")
+    if origin.strip()
+]
+_cors_origins = list(dict.fromkeys(_default_cors_origins + _extra_cors_origins))
+_cors_origin_regex = (os.getenv("FRONTEND_CORS_ORIGIN_REGEX") or "").strip() or None
+
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=[
-        "http://localhost:5173",
-        "http://localhost:3000",
-        "http://127.0.0.1:5173",
-        "http://127.0.0.1:3000"
-    ],
+    allow_origins=_cors_origins,
+    allow_origin_regex=_cors_origin_regex,
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],

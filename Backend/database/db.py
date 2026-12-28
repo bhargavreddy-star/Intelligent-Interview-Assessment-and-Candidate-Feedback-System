@@ -7,7 +7,6 @@ load_dotenv()
 MONGO_URL = os.getenv("MONGO_URL")
 DATABASE_NAME = os.getenv("DATABASE_NAME")
 
-print("Mongo URL:", MONGO_URL)
 print("Database:", DATABASE_NAME)
 
 client = MongoClient(

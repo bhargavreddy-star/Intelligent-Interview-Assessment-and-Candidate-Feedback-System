@@ -22,9 +22,6 @@ def dashboard(
     user=Depends(get_current_user)
 ):
 
-    email = user["email"]
-
-    print("JWT USER =", user)
-    print("JWT EMAIL =", email)
+    email = user["email"].strip().lower()
 
     return get_dashboard(email)

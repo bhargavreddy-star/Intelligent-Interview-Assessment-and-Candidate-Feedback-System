@@ -1,35 +1,11 @@
-import os
-
-from dotenv import load_dotenv
-from groq import Groq
-
-load_dotenv()
-
-client = Groq(
-    api_key=os.getenv(
-        "GROQ_API_KEY"
-    )
-)
+from services.ollama_service import generate_chat_response
 
 
 def ask_gemini(prompt: str):
-
-    try:
-
-        response = client.chat.completions.create(
-            model="llama-3.3-70b-versatile",
-            messages=[
-                {
-                    "role": "user",
-                    "content": prompt
-                }
-            ],
-            temperature=0.7,
-            max_tokens=1000
-        )
-
-        return response.choices[0].message.content
-
-    except Exception as e:
-
-        return f"AI Error: {str(e)}"
+    """Generate a short completion via the shared local Ollama provider."""
+    return generate_chat_response(
+        prompt,
+        temperature=0.7,
+        max_tokens=1000,
+        num_ctx=4096,
+    )

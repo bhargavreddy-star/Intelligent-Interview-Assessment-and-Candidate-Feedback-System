@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import { 
   BookOpen, ChevronRight, CheckCircle2, AlertTriangle, 
   Notebook, Save, Play 
@@ -7,41 +7,166 @@ import { useApp } from '../context/AppContext';
 import { VideoPlayerModal } from '../components/VideoPlayerModal';
 import { api } from '../services/api';
 
+const COURSE_POLL_INTERVAL_MS = 6000;
+
 export const Courses: React.FC = () => {
-  const { completedTopics, completeTopic } = useApp();
+  const { user, career, completedTopics, completeTopic } = useApp();
 
   // Selected state
   const [modules, setModules] = useState<any[]>([]);
+  const [courseStatus, setCourseStatus] = useState<'loading' | 'pending' | 'generating' | 'completed' | 'failed' | 'not_started'>('loading');
+  const [courseError, setCourseError] = useState<string | null>(null);
+  const [retrying, setRetrying] = useState(false);
+
+  const isMountedRef = useRef(true);
+  const pollTimeoutRef = useRef<number | null>(null);
+  const pollingInFlightRef = useRef(false);
+
+  const clearScheduledPoll = () => {
+    if (pollTimeoutRef.current !== null) {
+      window.clearTimeout(pollTimeoutRef.current);
+      pollTimeoutRef.current = null;
+    }
+  };
+
+  const pollCourseStatus = async () => {
+    if (!isMountedRef.current || pollingInFlightRef.current) {
+      return;
+    }
+
+    pollingInFlightRef.current = true;
+    try {
+      const statusRes = await api.getCourseStatus();
+      if (!isMountedRef.current) return;
+
+      if (statusRes.status === 'completed' && statusRes.has_course) {
+        const courseRes: any = await api.getCourse();
+        if (!isMountedRef.current) return;
+        if (courseRes.success && Array.isArray(courseRes.modules) && courseRes.modules.length > 0) {
+          setModules(courseRes.modules);
+          setCourseError(null);
+          setCourseStatus('completed');
+          clearScheduledPoll();
+          return;
+        }
+      }
+
+      if (statusRes.status === 'failed') {
+        setCourseError(statusRes.error || 'Course generation failed. Please try again.');
+        setCourseStatus('failed');
+        clearScheduledPoll();
+        return;
+      }
+
+      if (statusRes.status === 'pending' || statusRes.status === 'generating') {
+        setCourseError(null);
+        setCourseStatus(statusRes.status);
+        clearScheduledPoll();
+        pollTimeoutRef.current = window.setTimeout(() => {
+          void pollCourseStatus();
+        }, COURSE_POLL_INTERVAL_MS);
+        return;
+      }
+
+      setCourseStatus(statusRes.status || 'not_started');
+      clearScheduledPoll();
+    } catch (err: any) {
+      console.error('Course status check failed:', err);
+      if (!isMountedRef.current) return;
+      clearScheduledPoll();
+      pollTimeoutRef.current = window.setTimeout(() => {
+        void pollCourseStatus();
+      }, COURSE_POLL_INTERVAL_MS);
+    } finally {
+      pollingInFlightRef.current = false;
+    }
+  };
+
   useEffect(() => {
+    isMountedRef.current = true;
 
     const loadCourse = async () => {
-
       try {
-
         const res: any = await api.getCourse();
-
         console.log("COURSE RESPONSE =", res);
 
-        if (res.success && res.modules) {
+        if (!isMountedRef.current) return;
 
+        if (res.success && Array.isArray(res.modules) && res.modules.length > 0) {
           setModules(res.modules);
-
+          setCourseStatus('completed');
+          return;
         }
-
       } catch (err) {
-
         console.error(
           "Course loading failed:",
           err
         );
-
       }
 
+      if (isMountedRef.current) {
+        await pollCourseStatus();
+      }
     };
 
-    loadCourse();
+    void loadCourse();
 
+    return () => {
+      isMountedRef.current = false;
+      clearScheduledPoll();
+    };
   }, []);
+
+  const handleRetryCourse = async () => {
+    const token = localStorage.getItem('ai_access_token');
+    let tokenEmail = '';
+    if (token && token.split('.').length === 3) {
+      try {
+        const base64Url = token.split('.')[1].replace(/-/g, '+').replace(/_/g, '/');
+        const padded = base64Url.padEnd(base64Url.length + ((4 - (base64Url.length % 4)) % 4), '=');
+        const payload = JSON.parse(atob(padded));
+        if (typeof payload?.email === 'string') {
+          tokenEmail = payload.email.trim().toLowerCase();
+        }
+      } catch {
+        tokenEmail = '';
+      }
+    }
+    const storedUser = localStorage.getItem('ai_user');
+    const storedCareer = localStorage.getItem('ai_career');
+    const userEmail = tokenEmail || user?.email || (storedUser ? JSON.parse(storedUser).email : '');
+    const targetRole = career?.role || (storedCareer ? JSON.parse(storedCareer).role : '');
+
+    if (!userEmail || !targetRole) {
+      setCourseError('Please select a career track first.');
+      return;
+    }
+
+    setRetrying(true);
+    setCourseError(null);
+    clearScheduledPoll();
+    try {
+      const startRes = await api.generateCourse(userEmail, targetRole, true);
+      if (!isMountedRef.current) return;
+      if (startRes.success) {
+        setCourseStatus(startRes.status || 'pending');
+        pollTimeoutRef.current = window.setTimeout(() => {
+          void pollCourseStatus();
+        }, COURSE_POLL_INTERVAL_MS);
+      } else {
+        setCourseStatus('failed');
+        setCourseError(startRes.message || 'Failed to restart course generation.');
+      }
+    } catch (err: any) {
+      if (!isMountedRef.current) return;
+      setCourseStatus('failed');
+      setCourseError(err?.message || 'Failed to restart course generation.');
+    } finally {
+      if (isMountedRef.current) {
+        setRetrying(false);
+      }
+    }
+  };
   const [selectedModuleIdx, setSelectedModuleIdx] = useState(0);
   const [selectedTopicIdx, setSelectedTopicIdx] = useState(0);
   
@@ -144,10 +269,41 @@ export const Courses: React.FC = () => {
 
     return (
       <div className="flex items-center justify-center h-full">
-        <div className="text-center">
-          <h2 className="text-xl font-bold">
-            Loading Course...
-          </h2>
+        <div className="text-center max-w-md space-y-3 p-6">
+          {courseStatus === 'pending' || courseStatus === 'generating' ? (
+            <>
+              <h2 className="text-xl font-bold text-slate-900">
+                Your personalized course is being generated.
+              </h2>
+              <p className="text-xs text-slate-700">
+                You can continue using the application.
+              </p>
+            </>
+          ) : courseStatus === 'failed' ? (
+            <>
+              <h2 className="text-xl font-bold text-rose-600">
+                Course Generation Failed
+              </h2>
+              <p className="text-xs text-slate-700">
+                {courseError || 'Unable to generate your personalized course right now.'}
+              </p>
+              <button
+                onClick={() => void handleRetryCourse()}
+                disabled={retrying}
+                className="px-5 py-2.5 bg-indigo-600 hover:bg-indigo-500 text-xs font-bold text-white rounded-xl transition-all disabled:opacity-50 cursor-pointer"
+              >
+                {retrying ? 'Retrying...' : 'Retry Course Generation'}
+              </button>
+            </>
+          ) : courseStatus === 'not_started' ? (
+            <h2 className="text-xl font-bold text-slate-900">
+              No active course found yet.
+            </h2>
+          ) : (
+            <h2 className="text-xl font-bold">
+              Loading Course...
+            </h2>
+          )}
         </div>
       </div>
     );

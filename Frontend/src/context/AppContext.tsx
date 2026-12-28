@@ -1,4 +1,39 @@
-import React, { createContext, useContext, useState, useEffect } from 'react';
+import React, { createContext, useContext, useState, useEffect, useRef } from 'react';
+
+function getTokenEmail(token: string | null): string | null {
+  if (!token || !token.trim()) return null;
+  const parts = token.trim().split('.');
+  if (parts.length !== 3) return null;
+  try {
+    const base64Url = parts[1].replace(/-/g, '+').replace(/_/g, '/');
+    const padded = base64Url.padEnd(base64Url.length + ((4 - (base64Url.length % 4)) % 4), '=');
+    const payload = JSON.parse(atob(padded));
+    if (typeof payload?.exp === 'number' && payload.exp * 1000 <= Date.now()) {
+      return null;
+    }
+    const email = typeof payload?.email === 'string' ? payload.email.trim().toLowerCase() : '';
+    return email || null;
+  } catch {
+    return null;
+  }
+}
+
+function isTokenUsable(token: string | null): boolean {
+  return getTokenEmail(token) !== null;
+}
+
+function clearAccountSessionKeys(): void {
+  localStorage.removeItem('ai_access_token');
+  localStorage.removeItem('ai_user');
+  localStorage.removeItem('user');
+  localStorage.removeItem('ai_career');
+  localStorage.removeItem('ai_careers');
+  localStorage.removeItem('ai_level');
+  localStorage.removeItem('ai_assessment_scored');
+  localStorage.removeItem('ai_completed_topics');
+  localStorage.removeItem('ai_interviews');
+  localStorage.removeItem('ai_gamification');
+}
 import type { User, CareerDetails, SkillLevel, InterviewAttempt, Badge, NotificationItem } from '../types';
 import { CAREER_EXPLORER_ROLES } from '../data/mockData';
 import { api } from '../services/api';
@@ -49,13 +84,35 @@ const AppContext = createContext<AppContextType | undefined>(undefined);
 
 export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   const [user, setUser] = useState<User | null>(() => {
+    const tokenEmail = getTokenEmail(localStorage.getItem('ai_access_token'));
+    if (!tokenEmail) {
+      clearAccountSessionKeys();
+      return null;
+    }
     const stored = localStorage.getItem('ai_user');
-    return stored ? JSON.parse(stored) : null;
+    if (stored) {
+      try {
+        const parsed = JSON.parse(stored);
+        if (parsed?.email && parsed.email.trim().toLowerCase() !== tokenEmail) {
+          clearAccountSessionKeys();
+          return null;
+        }
+        return { ...parsed, email: tokenEmail };
+      } catch {
+        clearAccountSessionKeys();
+        return null;
+      }
+    }
+    return {
+      name: tokenEmail.split('@')[0],
+      email: tokenEmail,
+      phone: '',
+      profilePic: '',
+    };
   });
 
   const [isAuthenticated, setIsAuthenticated] = useState<boolean>(() => {
-    const token = localStorage.getItem("ai_access_token");
-    return !!token;
+    return isTokenUsable(localStorage.getItem("ai_access_token"));
   });
 
   const [career, setCareer] = useState<CareerDetails | null>(() => {
@@ -90,8 +147,11 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     return stored ? JSON.parse(stored) : [];
   });
 
-  const [loadingUserData, setLoadingUserData] =
-  useState(true);
+  const [loadingUserData, setLoadingUserData] = useState(() => {
+    return isTokenUsable(localStorage.getItem("ai_access_token"));
+  });
+
+  const syncInFlightRef = useRef<Promise<void> | null>(null);
 
   const [gamification, setGamification] = useState(() => {
     const stored = localStorage.getItem('ai_gamification');
@@ -153,75 +213,105 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   }, [career]);
 
   const syncWithBackend = async () => {
-    try {
-      const data =
-        await api.getDashboard();
-
-      if (data.success && data.role) {
-        const activeCareer: CareerDetails = {
-          role: data.role,
-          description: data.description,
-          skills: CAREER_EXPLORER_ROLES.find(r => r.role === data.role)?.skills || ['Coding', 'System Core'],
-          interviewTimeLeft: parseInt(data.interview_time) || 10,
-          level: (data.level === 'Not Assessed' ? 'Beginner' : data.level) as SkillLevel,
-          completedTopics: data.completed_topics || [],
-          assessmentScored: data.level !== 'Not Assessed',
-        };
-
-        setCareer(activeCareer);
-
-        setCareers([
-          activeCareer
-        ]);
-
-        setLevel(
-          activeCareer.level || 'Beginner'
-        );
-
-        console.log("DATA LEVEL =", data.level);
-        console.log("ACTIVE CAREER =", activeCareer);
-        console.log("LEVEL STATE =", activeCareer.level);
-
-        setAssessmentScored(
-          activeCareer.assessmentScored || false
-        );
-
-        setCompletedTopics(
-          data.completed_topics || []
-        );
-      }
-    } catch (err: any) {
-
-      console.warn(
-        'Dashboard sync failed:',
-        err
-      );
-
-      // If token is invalid or expired
-      if (
-        err?.message?.includes('token') ||
-        err?.message?.includes('401') ||
-        err?.message?.includes('Unauthorized')
-      ) {
-
-        localStorage.removeItem('ai_access_token');
-        localStorage.removeItem('ai_user');
-        localStorage.removeItem('ai_career');
-        localStorage.removeItem('ai_careers');
-
-        setUser(null);
-        setCareer(null);
-        setCareers([]);
-      }
-    }
-    finally {
+    const requestToken = localStorage.getItem('ai_access_token');
+    if (!isTokenUsable(requestToken)) {
       setLoadingUserData(false);
+      return;
+    }
+
+    if (syncInFlightRef.current) {
+      return syncInFlightRef.current;
+    }
+
+    const runSync = (async () => {
+      try {
+        const data =
+          await api.getDashboard();
+
+        if (localStorage.getItem('ai_access_token') !== requestToken) {
+          return;
+        }
+
+        if (data.success && data.role) {
+          const activeCareer: CareerDetails = {
+            role: data.role,
+            description: data.description,
+            skills: CAREER_EXPLORER_ROLES.find(r => r.role === data.role)?.skills || ['Coding', 'System Core'],
+            interviewTimeLeft: parseInt(data.interview_time) || 10,
+            level: (data.level === 'Not Assessed' ? 'Beginner' : data.level) as SkillLevel,
+            completedTopics: data.completed_topics || [],
+            assessmentScored: data.level !== 'Not Assessed',
+          };
+
+          setCareer(activeCareer);
+
+          setCareers([
+            activeCareer
+          ]);
+
+          setLevel(
+            activeCareer.level || 'Beginner'
+          );
+
+          console.log("DATA LEVEL =", data.level);
+          console.log("ACTIVE CAREER =", activeCareer);
+          console.log("LEVEL STATE =", activeCareer.level);
+
+          setAssessmentScored(
+            activeCareer.assessmentScored || false
+          );
+
+          setCompletedTopics(
+            data.completed_topics || []
+          );
+        }
+      } catch (err: any) {
+
+        console.warn(
+          'Dashboard sync failed:',
+          err
+        );
+
+        // Only clear auth state if this failed request used the still-active token
+        if (
+          localStorage.getItem('ai_access_token') === requestToken &&
+          (
+            err?.message?.includes('token') ||
+            err?.message?.includes('401') ||
+            err?.message?.includes('Unauthorized')
+          )
+        ) {
+          localStorage.removeItem('ai_access_token');
+          localStorage.removeItem('ai_user');
+          localStorage.removeItem('ai_career');
+          localStorage.removeItem('ai_careers');
+
+          setIsAuthenticated(false);
+          setUser(null);
+          setCareer(null);
+          setCareers([]);
+        }
+      }
+      finally {
+        setLoadingUserData(false);
+      }
+    })();
+
+    syncInFlightRef.current = runSync;
+    try {
+      await runSync;
+    } finally {
+      if (syncInFlightRef.current === runSync) {
+        syncInFlightRef.current = null;
+      }
     }
   };
 
   useEffect(() => {
-    if (isAuthenticated && user?.email) {
-      syncWithBackend();
+    if (isAuthenticated && user?.email && isTokenUsable(localStorage.getItem('ai_access_token'))) {
+      void syncWithBackend();
+    } else {
+      setLoadingUserData(false);
     }
   }, [isAuthenticated, user?.email]);
 
@@ -256,31 +346,49 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       const data = await api.login(email, password || 'password');
 
       if (data.success && data.token) {
+        const resolvedEmail = (
+          getTokenEmail(data.token) ||
+          data.user?.email ||
+          email
+        ).trim().toLowerCase();
+
+        const prevStored = localStorage.getItem('ai_user');
+        let prevEmail = '';
+        if (prevStored) {
+          try {
+            prevEmail = (JSON.parse(prevStored)?.email || '').trim().toLowerCase();
+          } catch {
+            prevEmail = '';
+          }
+        }
+        if (prevEmail && prevEmail !== resolvedEmail) {
+          clearAccountSessionKeys();
+          setCareer(null);
+          setCareers([]);
+          setLevel('Beginner');
+          setAssessmentScored(false);
+          setCompletedTopics([]);
+          setInterviewAttempts([]);
+        }
+
         localStorage.setItem('ai_access_token', data.token);
 
-        console.log(
-          "NEW TOKEN SAVED",
-          data.user?.email
-        );
-
-        console.log(
-          localStorage.getItem(
-            "ai_access_token"
-          )
-        );
-
         const loggedUser: User = {
-          name: data.user?.name || email.split('@')[0],
-          email: email,
+          name: data.user?.name || resolvedEmail.split('@')[0],
+          email: resolvedEmail,
           phone: '+1 (555) 019-2834',
           profilePic: 'https://images.unsplash.com/photo-1535713875002-d1d0cf377fde?auto=format&fit=crop&q=80&w=200'
         };
 
-        setUser(loggedUser);
+        localStorage.setItem(
+            "ai_user",
+            JSON.stringify(loggedUser)
+        );
         localStorage.setItem(
             "user",
             JSON.stringify(loggedUser)
         );
+        setUser(loggedUser);
         setIsAuthenticated(true);
         addNotification('Login Successful', 'Welcome to AI Interview Assistant.', 'success');
 
@@ -420,14 +528,18 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   };
 
   const selectCareer = async (role: string, description: string, _skills: string[], time: number) => {
-    if (!user?.email) return;
+    const activeEmail =
+      getTokenEmail(localStorage.getItem('ai_access_token')) ||
+      user?.email?.trim().toLowerCase() ||
+      '';
+    if (!activeEmail) return;
 
     try {
-      console.log("USER =", user);
-      console.log("USER EMAIL =", user?.email);
-      await api.saveCareer(user.email, role, description, time.toString());
-      await api.generateCourse(user.email, role);
-      await api.startProgress(user.email, role);
+      await api.saveCareer(activeEmail, role, description, time.toString());
+      const courseStartRes = await api.generateCourse(activeEmail, role);
+      if (courseStartRes?.status === 'completed') {
+        await api.startProgress(activeEmail, role);
+      }
 
       const newCareer = {
         role,

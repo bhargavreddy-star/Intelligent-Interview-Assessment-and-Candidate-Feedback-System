@@ -1,8 +1,10 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { Timer, ArrowLeft, ArrowRight, ClipboardCheck, Award, CheckCircle2 } from 'lucide-react';
 import { useApp } from '../context/AppContext';
 import { api } from '../services/api';
+
+const ASSESSMENT_DURATION_SECONDS = 300; // 5 minutes
 
 export const AssessmentTest: React.FC = () => {
   const { user, updateLevel, setAssessmentCompleted, career } = useApp();
@@ -10,115 +12,162 @@ export const AssessmentTest: React.FC = () => {
 
   const [currentIdx, setCurrentIdx] = useState(0);
   const [answers, setAnswers] = useState<Record<number, number>>({});
-  const [timeLeft, setTimeLeft] = useState(300); // 5 minutes
+  const [timeLeft, setTimeLeft] = useState(ASSESSMENT_DURATION_SECONDS);
   const [testSubmitted, setTestSubmitted] = useState(false);
+  const [isSubmitting, setIsSubmitting] = useState(false);
   const [questions, setQuestions] = useState<any[]>([]);
   const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState<string | null>(null);
   const [finalLevel, setFinalLevel] = useState<'Beginner' | 'Intermediate' | 'Advanced'>('Beginner');
   const [selectedPackage, setSelectedPackage] = useState< 'Beginner' | 'Intermediate' | 'Advanced' | null >(null);
 
-  // Start countdown timer
+  const isMountedRef = useRef(true);
+  const activeLoadKeyRef = useRef<string | null>(null);
+  const submittingRef = useRef(false);
+  const handleSubmitRef = useRef<() => Promise<void>>(async () => {});
+
   useEffect(() => {
-    if (timeLeft <= 0) {
-      handleSubmit();
+    isMountedRef.current = true;
+    return () => {
+      isMountedRef.current = false;
+    };
+  }, []);
+
+  const loadQuestions = async (forceRetry = false) => {
+    const role =
+      localStorage.getItem(
+        'assessment_role'
+      ) || '';
+
+    const description =
+      localStorage.getItem(
+        'assessment_description'
+      ) || '';
+
+    const requestKey = `${role}::${description}`;
+    if (!forceRetry && activeLoadKeyRef.current === requestKey) {
       return;
     }
-    const timer = setInterval(() => {
-      setTimeLeft(prev => prev - 1);
-    }, 1000);
-    return () => clearInterval(timer);
-  }, [timeLeft]);
+    activeLoadKeyRef.current = requestKey;
 
-  useEffect(() => {
+    if (forceRetry) {
+      setLoading(true);
+      setLoadError(null);
+      setQuestions([]);
+      setTimeLeft(ASSESSMENT_DURATION_SECONDS);
+    }
 
-    const loadQuestions = async () => {
+    try {
+      console.log(
+        "Assessment Role:",
+        role
+      );
 
-      try {
+      console.log(
+        "Assessment Description:",
+        description
+      );
 
-        const role =
-          localStorage.getItem(
-            'assessment_role'
-          ) || '';
-
-        const description =
-          localStorage.getItem(
-            'assessment_description'
-          ) || '';
-
-        console.log(
-          "Assessment Role:",
-          role
-        );
-
-        console.log(
-          "Assessment Description:",
+      const res =
+        await api.generateAssessment(
+          role,
           description
         );
 
-        const res =
-          await api.generateAssessment(
-            role,
-            description
+      console.log(
+        "Assessment API Response:",
+        res
+      );
+
+      if (!isMountedRef.current) {
+        return;
+      }
+
+      if (
+        res.success &&
+        Array.isArray(res.questions) &&
+        res.questions.length === 10
+      ) {
+        const formatted =
+          res.questions.map(
+            (q: any) => ({
+
+              question: q.question,
+
+              options: q.options,
+
+              type: q.category,
+
+              correctAnswer:
+                q.answer === "A" ? 0 :
+                q.answer === "B" ? 1 :
+                q.answer === "C" ? 2 :
+                q.answer === "D" ? 3 : 0
+
+            })
           );
 
         console.log(
-          "Assessment API Response:",
-          res
+          "Formatted Questions:",
+          formatted
         );
 
-        if (
-          res.success &&
-          Array.isArray(
-            res.questions
-          )
-        ) {
-
-          const formatted =
-              res.questions.map(
-                (q: any) => ({
-
-                  question: q.question,
-
-                  options: q.options,
-
-                  type: q.category,
-
-                  correctAnswer:
-                    q.answer === "A" ? 0 :
-                    q.answer === "B" ? 1 :
-                    q.answer === "C" ? 2 :
-                    q.answer === "D" ? 3 : 0
-
-                })
-              );
-
-            console.log(
-              "Formatted Questions:",
-              formatted
-            );
-
-            setQuestions(
-              formatted
-            );
-        }
-
-      } catch (err) {
-
-        console.error(
-          err
-        );
-
-      } finally {
-
-        setLoading(
-          false
-        );
+        setLoadError(null);
+        setTimeLeft(ASSESSMENT_DURATION_SECONDS);
+        setQuestions(formatted);
+      } else {
+        setQuestions([]);
+        setLoadError('Failed to load assessment questions.');
       }
-    };
+    } catch (err: any) {
+      console.error(err);
+      if (isMountedRef.current) {
+        setQuestions([]);
+        setLoadError(err?.message || 'Failed to load assessment questions.');
+      }
+    } finally {
+      if (isMountedRef.current) {
+        setLoading(false);
+      }
+    }
+  };
 
-    loadQuestions();
-
+  useEffect(() => {
+    void loadQuestions(false);
   }, []);
+
+  // Start countdown timer only when 10 valid questions are loaded and not yet submitted
+  useEffect(() => {
+    if (
+      loading ||
+      testSubmitted ||
+      Boolean(loadError) ||
+      questions.length !== 10
+    ) {
+      return;
+    }
+
+    const timer = window.setInterval(() => {
+      setTimeLeft(prev => (prev <= 1 ? 0 : prev - 1));
+    }, 1000);
+
+    return () => {
+      window.clearInterval(timer);
+    };
+  }, [loading, testSubmitted, loadError, questions.length]);
+
+  // Trigger automatic submission when countdown reaches 0 with ready questions
+  useEffect(() => {
+    if (
+      timeLeft === 0 &&
+      !loading &&
+      !testSubmitted &&
+      !loadError &&
+      questions.length === 10
+    ) {
+      void handleSubmitRef.current();
+    }
+  }, [timeLeft, loading, testSubmitted, loadError, questions.length]);
 
   const handleSelectOption = (optionIndex: number) => {
     setAnswers(prev => ({
@@ -140,49 +189,69 @@ export const AssessmentTest: React.FC = () => {
   };
 
   const handleSubmit = async () => {
-    let correctCount = 0;
-    questions.forEach((q, idx) => {
-      if (answers[idx] === q.correctAnswer) {
-        correctCount++;
-      }
-    });
-
-    const calculatedScore =  Math.round((correctCount / questions.length) * 100);
-
-    let assignedLevel: 'Beginner' | 'Intermediate' | 'Advanced' = 'Beginner';
-    if (calculatedScore >= 90) {
-      assignedLevel = 'Advanced';
-    } else if (calculatedScore >= 60) {
-      assignedLevel = 'Intermediate';
-    } else {
-      assignedLevel = 'Beginner';
+    if (
+      questions.length === 0 ||
+      submittingRef.current ||
+      testSubmitted
+    ) {
+      return;
     }
 
-    setFinalLevel(assignedLevel);
-    
-    if (user?.email) {
-      try {
-        await api.submitAssessment(
-          user.email,
-          calculatedScore,
-          assignedLevel
-        );
+    submittingRef.current = true;
+    setIsSubmitting(true);
 
-        console.log(
-          "Assessment saved:",
-          calculatedScore,
-          assignedLevel
-        );
-      } catch (err) {
-        console.error(
-          "Assessment save failed:",
-          err
-        );
+    try {
+      let correctCount = 0;
+      questions.forEach((q, idx) => {
+        if (answers[idx] === q.correctAnswer) {
+          correctCount++;
+        }
+      });
+
+      const calculatedScore = Math.round((correctCount / questions.length) * 100);
+
+      let assignedLevel: 'Beginner' | 'Intermediate' | 'Advanced' = 'Beginner';
+      if (calculatedScore >= 90) {
+        assignedLevel = 'Advanced';
+      } else if (calculatedScore >= 60) {
+        assignedLevel = 'Intermediate';
+      } else {
+        assignedLevel = 'Beginner';
+      }
+
+      setFinalLevel(assignedLevel);
+
+      if (user?.email) {
+        try {
+          await api.submitAssessment(
+            user.email,
+            calculatedScore,
+            assignedLevel
+          );
+
+          console.log(
+            "Assessment saved:",
+            calculatedScore,
+            assignedLevel
+          );
+        } catch (err) {
+          console.error(
+            "Assessment save failed:",
+            err
+          );
+        }
+      }
+
+      setTestSubmitted(true);
+    } finally {
+      submittingRef.current = false;
+      if (isMountedRef.current) {
+        setIsSubmitting(false);
       }
     }
-
-    setTestSubmitted(true);
   };
+
+  handleSubmitRef.current = handleSubmit;
 
   const formatTime = (seconds: number) => {
     const mins = Math.floor(seconds / 60);
@@ -211,11 +280,21 @@ export const AssessmentTest: React.FC = () => {
     questions
   );
 
-  if (!questions.length) {
+  if (!questions.length || loadError) {
 
     return (
-      <div className="min-h-screen flex items-center justify-center">
-        Failed to load assessment questions.
+      <div className="min-h-screen flex items-center justify-center p-6">
+        <div className="text-center space-y-4">
+          <p className="text-sm font-semibold text-gray-800">
+            {loadError || 'Failed to load assessment questions.'}
+          </p>
+          <button
+            onClick={() => void loadQuestions(true)}
+            className="px-5 py-2.5 bg-indigo-600 hover:bg-indigo-500 text-xs font-bold text-white rounded-xl cursor-pointer"
+          >
+            Retry Assessment
+          </button>
+        </div>
       </div>
     );
   }
@@ -416,7 +495,7 @@ export const AssessmentTest: React.FC = () => {
           {currentIdx === totalQuestions - 1 ? (
             <button
               onClick={handleSubmit}
-              disabled={Object.keys(answers).length < totalQuestions}
+              disabled={isSubmitting || Object.keys(answers).length < totalQuestions}
               className="px-6 py-2.5 bg-indigo-600 hover:bg-indigo-500 text-xs font-bold text-white rounded-xl shadow-lg shadow-indigo-600/10 flex items-center gap-1.5 transition-all disabled:opacity-40 cursor-pointer"
             >
               Submit Assessment <Award className="h-4 w-4" />

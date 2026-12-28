@@ -1,69 +1,39 @@
-import os
+from typing import Any
 
-from dotenv import load_dotenv
-from groq import Groq
+from services.ollama_service import PRIORITY_INTERACTIVE, generate_chat_response
 
-load_dotenv()
 
-GROQ_API_KEY = os.getenv(
-    "GROQ_API_KEY"
-)
+def ask_gemini(
+    prompt,
+    *,
+    temperature: float = 0.4,
+    max_tokens: int = 5000,
+    num_ctx: int | None = None,
+    top_p: float | None = None,
+    response_format: str | dict[str, Any] | None = None,
+    timeout: float | None = None,
+    metadata_out: dict[str, Any] | None = None,
+    priority: int = PRIORITY_INTERACTIVE,
+):
+    """Generate a completion using the local Ollama chat provider."""
+    if not isinstance(prompt, str) or not prompt.strip():
+        return "AI Error: Empty prompt"
 
-if not GROQ_API_KEY:
-    raise ValueError(
-        "GROQ_API_KEY not found in .env"
+    answer = generate_chat_response(
+        prompt,
+        temperature=temperature,
+        max_tokens=max_tokens,
+        num_ctx=num_ctx,
+        top_p=top_p,
+        response_format=response_format,
+        timeout=timeout,
+        metadata_out=metadata_out,
+        priority=priority,
     )
 
-client = Groq(
-    api_key=GROQ_API_KEY
-)
-
-
-def ask_gemini(prompt):
-
-    if not prompt.strip():
-
-        return (
-            "AI Error: Empty prompt"
-        )
-
-    try:
-
-        response = client.chat.completions.create(
-            model="llama-3.3-70b-versatile",
-            messages=[
-                {
-                    "role": "user",
-                    "content": prompt
-                }
-            ],
-            temperature=0.4,
-            max_tokens=5000
-        )
-
-        answer = (
-            response
-            .choices[0]
-            .message
-            .content
-        )
-
-        print("AI RESPONSE LENGTH =", len(answer))
-
-        if not answer:
-
-            return (
-                "AI Error: Empty response"
-            )
-
+    if answer.startswith("AI Error"):
+        print(f"Ollama Error: {answer}")
         return answer
 
-    except Exception as e:
-
-        print(
-            f"Groq Error: {str(e)}"
-        )
-
-        return (
-            f"AI Error: {str(e)}"
-        )
+    print("AI RESPONSE LENGTH =", len(answer))
+    return answer

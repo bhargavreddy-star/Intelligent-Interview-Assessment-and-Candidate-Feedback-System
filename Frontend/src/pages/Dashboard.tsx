@@ -10,7 +10,7 @@ import { api } from '../services/api';
 
 
 export const Dashboard: React.FC = () => {
-  const { user, career, careers, level, switchCareer } = useApp();
+  const { user, career, careers, level, switchCareer, isAuthenticated, loadingUserData } = useApp();
 
   console.log("GLOBAL LEVEL =", level);
   console.log("CAREER LEVEL =", career?.level);
@@ -21,6 +21,12 @@ export const Dashboard: React.FC = () => {
   const [dashboardData, setDashboardData] = useState<any>(null);
 
   useEffect(() => {
+    const token = localStorage.getItem('ai_access_token');
+    if (!isAuthenticated || loadingUserData || !user?.email || !token || !token.trim()) {
+      return;
+    }
+
+    let cancelled = false;
 
     const loadDashboard = async () => {
 
@@ -31,13 +37,15 @@ export const Dashboard: React.FC = () => {
 
         const analytics =
           await api.getAnalytics(
-            user?.email || ""
+            user.email
           );
 
-        setDashboardData({
-          ...dashboard,
-          ...analytics
-        });
+        if (!cancelled) {
+          setDashboardData({
+            ...dashboard,
+            ...analytics
+          });
+        }
 
       } catch (err) {
 
@@ -46,9 +54,13 @@ export const Dashboard: React.FC = () => {
       }
     };
 
-    loadDashboard();
+    void loadDashboard();
 
-  }, [user]);
+    return () => {
+      cancelled = true;
+    };
+
+  }, [isAuthenticated, loadingUserData, user?.email]);
 
   const totalTopics =
   dashboardData?.total_topics || 0;

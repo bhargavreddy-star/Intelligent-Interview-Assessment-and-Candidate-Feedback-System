@@ -1,25 +1,24 @@
 from fastapi import (
     APIRouter,
-    Depends
+    Depends,
+    HTTPException,
+    status,
 )
 
 from schemas.course_schema import (
     CourseRequest,
-    TopicContentRequest
-)
-
-from services.course_service import (
-    generate_course
+    TopicContentRequest,
 )
 
 from dependencies.auth_dependency import (
-    get_current_user
+    get_current_user,
 )
 
 from services.course_service import (
-    generate_course,
+    generate_topic_content,
+    get_course_generation_status,
     get_user_course,
-    generate_topic_content
+    start_background_course_generation,
 )
 
 router = APIRouter(
@@ -33,8 +32,33 @@ def generate(
     data: CourseRequest,
     user=Depends(get_current_user)
 ):
+    auth_email = (user.get("email") or "").strip().lower()
+    if not auth_email:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Invalid token payload",
+        )
+    supplied_email = (data.user_email or "").strip().lower()
+    if supplied_email and supplied_email != auth_email:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Cannot trigger course generation for another user.",
+        )
 
-    return generate_course(data)
+    return start_background_course_generation(
+        auth_email,
+        data.role,
+        force_retry=data.force_retry,
+    )
+
+
+@router.get("/status")
+def get_status(
+    user=Depends(get_current_user)
+):
+    return get_course_generation_status(
+        user["email"].strip().lower()
+    )
 
 
 @router.get("/user")
@@ -43,7 +67,7 @@ def get_course(
 ):
 
     return get_user_course(
-        user["email"]
+        user["email"].strip().lower()
     )
 
 

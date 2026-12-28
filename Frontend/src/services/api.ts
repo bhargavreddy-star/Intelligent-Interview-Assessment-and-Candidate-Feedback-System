@@ -1,20 +1,25 @@
-const API_BASE_URL = 'http://localhost:8000';
+const rawApiBaseUrl = import.meta.env.VITE_API_BASE_URL;
+const API_BASE_URL =
+  typeof rawApiBaseUrl === 'string' && rawApiBaseUrl.trim()
+    ? rawApiBaseUrl.trim().replace(/\/+$/, '')
+    : 'http://localhost:8000';
 
 function getHeaders() {
 
-  const token =
+  const rawToken =
     localStorage.getItem(
       "ai_access_token"
     );
+  const token = rawToken ? rawToken.trim() : '';
 
   return {
     "Content-Type":
       "application/json",
 
-    ...(token && {
+    ...(token ? {
       Authorization:
         `Bearer ${token}`
-    })
+    } : {})
   };
 }
 
@@ -155,13 +160,35 @@ export const api = {
   },
 
   // Course Dynamic Generation
-  generateCourse: async (userEmail: string, role: string) => {
-    return request<{ success: boolean; topics: string[] }>('/course/generate', {
+  generateCourse: async (userEmail: string, role: string, forceRetry = false) => {
+    return request<{
+      success: boolean;
+      job_id?: string | null;
+      role?: string;
+      status?: 'pending' | 'generating' | 'completed' | 'failed';
+      modules?: any[];
+      topics?: string[];
+      message?: string;
+    }>('/course/generate', {
       method: 'POST',
       body: JSON.stringify({
-        user_email: userEmail,
+        ...(userEmail && userEmail.trim() ? { user_email: userEmail.trim() } : {}),
         role,
+        ...(forceRetry ? { force_retry: true } : {}),
       }),
+    });
+  },
+
+  getCourseStatus: async () => {
+    return request<{
+      success: boolean;
+      status: 'pending' | 'generating' | 'completed' | 'failed' | 'not_started';
+      role?: string;
+      job_id?: string | null;
+      error?: string | null;
+      has_course: boolean;
+    }>('/course/status', {
+      method: 'GET',
     });
   },
 
